@@ -1,42 +1,42 @@
-# 在 GitHub Actions 上编译 iOS IPA
+# GitHub Actions 构建说明（未签名 IPA）
 
-本仓库自带 `.github/workflows/build-ipa.yml`，可在 GitHub 的 macOS  runner 上编译并导出 `marketgrep.ipa`。
+本仓库的 `.github/workflows/build-ipa.yml` 会在 GitHub 的 macOS runner 上
+把项目编译为 **未签名 IPA**，无需任何 Apple 证书或描述文件，也不需要配置
+任何 Secrets。
 
-## 工作流行为
-- **配置了签名密钥（见下方 Secrets）** → 执行 `xcodebuild archive` + `xcodebuild -exportArchive`，导出 IPA 并作为构建产物（Artifact）上传，30 天后自动清理。
-- **未配置签名密钥** → 仅执行 `xcodebuild build` 编译校验，验证工程可正常构建（不会产出可安装的 IPA）。
+## 工作流做了什么
+- **Runner**：`macos-15`（自带 Xcode 16，可正常打开本工程，iOS 16 部署目标没问题）。
+- **无签名编译**：`xcodebuild archive` 时传入
+  `CODE_SIGN_IDENTITY="-" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO`，
+  跳过全部代码签名步骤。
+- **手动打包 IPA**：从 `.xcarchive/Products/Applications/` 取出 `.app`，
+  放进 `Payload/` 目录后 `zip` 成 `marketgrep-unsigned.ipa`。
+- **产物上传**：以 `marketgrep-unsigned` 为名上传 IPA 构建产物，保留 30 天。
+- 触发方式：推送 `main` 自动触发，或在 Actions 页面手动 `workflow_dispatch`。
+- 加了 `concurrency` 防止 macOS 分钟数被重复构建浪费。
 
-> 真机可安装的 IPA **必须**经过 Apple 代码签名。要在 GitHub 上产出可安装包，请按下面步骤配置 Secrets。
+## 如何使用
+1. 把本仓库推送到 GitHub（需包含 `.github/` 目录）。
+2. 进入仓库 **Actions → Build Unsigned iOS IPA → Run workflow**。
+3. 构建完成后，在 **Artifacts** 区域下载 `marketgrep-unsigned.ipa`。
 
-## 需要准备的 Secrets（仓库 Settings → Secrets and variables → Actions）
-| Secret 名称 | 说明 |
-| --- | --- |
-| `BUILD_CERTIFICATE_BASE64` | 发布证书导出的 `.p12` 的 Base64（见下方生成命令） |
-| `P12_PASSWORD` | 导出 `.p12` 时设置的密码 |
-| `PROVISIONING_PROFILE_BASE64` | `.mobileprovision` 描述文件的 Base64 |
-| `PROVISIONING_PROFILE_NAME` | 描述文件在 Apple Developer 中的**名称**（用于 `PROVISIONING_PROFILE_SPECIFIER`，可在描述文件内 `<key>Name</key>` 找到） |
-| `APPLE_TEAM_ID` | 你的 10 位 Apple Developer Team ID |
+## 重要说明
+- **未签名 IPA 无法在普通（非越狱）iPhone/iPad 上直接安装**，Apple 要求
+  上架或真机安装必须经过有效代码签名。
+- 该产物适用于：
+  - 验证工程在 CI 上能正常编译/打包；
+  - 越狱设备安装；
+  - 下载到本地后用 `codesign` 自行重新签名（例如配合自有证书/企业证书）。
+- 若之后需要可安装 IPA，请单独再配置签名工作流（证书/描述文件相关 Secrets）。
 
-### 在 macOS 上生成 Base64
+## 本地重新签名（可选，需自有证书）
 ```bash
-# 1) 证书：钥匙串访问 → 右键证书 → 导出为 p12
-base64 -i Certificates.p12 -o cert.base64.txt   # 复制文件内容到 BUILD_CERTIFICATE_BASE64
-
-# 2) 描述文件：从 Apple Developer / Xcode 下载 .mobileprovision
-base64 -i marketgrep.mobileprovision -o pp.base64.txt  # 复制到 PROVISIONING_PROFILE_BASE64
+# 解压
+mkdir -p extracted/Payload
+unzip marketgrep-unsigned.ipa -d extracted
+# 用你的证书重新签名（示例）
+codesign --force --sign "iPhone Distribution: Your Name (TEAMID)" \
+  extracted/Payload/marketgrep.app
+# 重新打包
+cd extracted && zip -r marketgrep-signed.ipa Payload
 ```
-
-## 触发方式
-- **手动**：仓库 Actions → “Build iOS IPA” → Run workflow，可下拉选择导出方式（默认 `ad-hoc`）。
-- **自动**：推送到 `main` 分支时自动触发。
-
-## 导出方式（export_method）
-- `ad-hoc`：生成可在描述文件所含设备上安装的包（测试分发常用）。
-- `app-store`：用于上传 App Store / TestFlight（需对应的 App Store 描述文件）。
-- `development` / `enterprise`：分别对应开发签名与企业分发。
-
-## 说明
-- Runner：`macos-15`（含 Xcode 16，可正常打开本工程）。
-- 该 workflow 使用 `-target marketgrep` 直接归档，无需仓库内共享 Scheme。
-- 若只想验证工程能否编译而不配置苹果签名，直接推送代码即可：未配置 Secrets 时自动走“Compile only”分支。
-- 真机调试/分发需要有效的 Apple Developer 付费账号与对应证书、描述文件。
